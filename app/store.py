@@ -10,6 +10,7 @@ Gesprächsliste wieder auf. So braucht der Dienst keinen Datenträger und
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import time
 from dataclasses import asdict, dataclass, field
@@ -63,6 +64,18 @@ def _field(results: dict, name: str) -> str | None:
     return value
 
 
+# Fragen-Historie zurückgesetzt: Runden vor diesem Zeitpunkt zählen bei der Auswahl nicht mehr.
+# Per Umgebungsvariable FRAGEN_RESET_AB (Unix-Sekunden) überschreibbar.
+DEFAULT_RESET_AB = 1796385900  # 04.12.2026, 13:05 Uhr
+
+
+def reset_ab() -> int:
+    try:
+        return int(os.environ.get("FRAGEN_RESET_AB", "") or DEFAULT_RESET_AB)
+    except ValueError:
+        return DEFAULT_RESET_AB
+
+
 class RoundStore:
     def __init__(self, agent_id: str) -> None:
         self.agent_id = agent_id
@@ -74,10 +87,15 @@ class RoundStore:
     def ordered(self) -> list[Round]:
         return sorted(self.rounds.values(), key=lambda r: r.start_time, reverse=True)
 
+    def counted(self) -> list[Round]:
+        """Runden, die für die Fragenauswahl zählen (seit dem letzten Zurücksetzen)."""
+        cutoff = reset_ab()
+        return [r for r in self.ordered() if r.start_time >= cutoff]
+
     def region_history(self) -> list[str]:
         """Gespielte Regionen, neueste zuerst. Geplante Region als Rückfall."""
         out: list[str] = []
-        for r in self.ordered():
+        for r in self.counted():
             if r.status == "ohne_analyse" and not r.region:
                 continue
             name = r.region or r.planned_region
@@ -88,7 +106,7 @@ class RoundStore:
     def recent_numbers(self) -> list[int]:
         """Gespielte Fragennummern, neueste zuerst; ohne Auswertung zählen alle sechs vorgeschlagenen."""
         out: list[int] = []
-        for r in self.ordered():
+        for r in self.counted():
             if r.frage_nr and str(r.frage_nr).strip().isdigit():
                 out.append(int(str(r.frage_nr).strip()))
             elif r.status != "fertig":
@@ -97,7 +115,7 @@ class RoundStore:
 
     def recent_solutions(self, limit: int = 40) -> list[str]:
         out: list[str] = []
-        for r in self.ordered():
+        for r in self.counted():
             if r.loesung and r.loesung not in out:
                 out.append(r.loesung)
             if len(out) >= limit:
